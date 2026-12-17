@@ -1,27 +1,32 @@
-# Finding 01: Unauthorized Access to Other Users' Baskets (IDOR/BOLA)
+# Finding 01: Basket IDOR / Broken Object Level Authorization (BOLA)
 
 ## Summary
 
-An authenticated user can access other users' basket information by modifying the basket ID in the API request URL.
+An authenticated user can access other users' shopping baskets by modifying the basket ID in the request URL.
 
-The application does not adequately enforce object-level authorization to ensure that the requested basket belongs to the authenticated user.
+The application returns basket information belonging to another user without verifying whether the authenticated user owns the requested basket.
 
-## Vulnerability Classification
+This is an instance of Insecure Direct Object Reference (IDOR), also known as Broken Object Level Authorization (BOLA).
 
-- **OWASP:** A01:2021 – Broken Access Control
+## Classification
+
+- **OWASP Top 10:** A01:2021 – Broken Access Control
 - **CWE:** CWE-639 – Authorization Bypass Through User-Controlled Key
-- **Vulnerability Type:** Insecure Direct Object Reference (IDOR) / Broken Object Level Authorization (BOLA)
+- **Vulnerability Type:** IDOR / BOLA
 
 ## Severity
 
-High (Provisional)
+**High (Provisional)**
+
+The severity is provisional and should be reassessed against the application's deployment context and potential business impact.
 
 ## Environment
 
-- Application: OWASP Juice Shop
-- Target: `http://127.0.0.1:3000`
-- Operating System: Kali Linux
-- Testing Tool: Burp Suite Community Edition
+- **Application:** OWASP Juice Shop
+- **Target:** http://127.0.0.1:3000
+- **Operating System:** Kali Linux
+- **Testing Tool:** Burp Suite Community Edition
+- **Testing Environment:** Local laboratory
 
 ## Affected Endpoint
 
@@ -29,77 +34,116 @@ High (Provisional)
 
 ## Steps to Reproduce
 
-1. Access the local OWASP Juice Shop application.
-2. Authenticate using a test account.
-3. Open Burp Suite and locate the authenticated basket request.
+1. Open the local OWASP Juice Shop application.
+2. Log in using a valid test account.
+3. Open Burp Suite and locate the authenticated basket request in HTTP history.
 4. Send the request to Burp Repeater.
-5. Observe the basket ID associated with the authenticated user.
-6. Modify the basket ID in the request URL to another observed test basket ID.
+5. Identify the basket ID in the request URL.
+6. Replace the original basket ID with another valid basket ID.
 7. Send the modified request.
-8. Observe the server response.
+8. Inspect the HTTP response and compare the returned basket ownership information.
 
 ## Evidence and Observed Behavior
 
-1. The authenticated user's basket ID was `6`.
-2. Changing the requested basket ID to `1` returned HTTP `200 OK`.
-3. Changing the requested basket ID to `2` also returned HTTP `200 OK`.
-4. The responses contained basket records associated with different `UserId` values.
-5. An unauthenticated request returned HTTP `401 Unauthorized`.
+The following behavior was observed during testing:
+
+1. The authenticated user's own basket could be accessed successfully.
+2. Changing the basket ID to another valid ID returned HTTP 200 OK.
+3. The response contained basket information belonging to a different user.
+4. The `UserId` value in the returned basket data did not match the authenticated user's ID.
+5. An unauthenticated request returned HTTP 401 Unauthorized.
 
 ### Expected Behavior
 
-The server should verify that the requested basket belongs to the authenticated user.
+The server should verify that the authenticated user owns the requested basket before returning its contents.
 
-Requests for baskets owned by other users should be rejected.
+Requests for baskets belonging to other users should be rejected with an appropriate authorization response.
 
 ### Actual Behavior
 
-The application returned HTTP `200 OK` and exposed basket information associated with other users.
+The server returned HTTP 200 OK and exposed basket information belonging to another user when a different valid basket ID was supplied.
+
+Authentication was enforced, but object-level authorization was missing.
 
 ## Root Cause Analysis
 
-The affected API endpoint appears to rely on the client-supplied basket ID without adequately enforcing ownership authorization.
+Source-code inspection confirmed that the basket retrieval endpoint does not enforce object-level authorization.
 
-Authentication alone is insufficient: the server must also verify that the authenticated user is authorized to access the requested basket.
+### 1. Basket Retrieval Logic
 
-The precise implementation-level root cause has not yet been confirmed through source-code analysis.
+**File:** `routes/basket.js`
+
+The endpoint extracts the basket ID from the request URL:
+
+`const id = req.params.id;`
+
+It then retrieves the basket using:
+
+`BasketModel.findOne({ where: { id }, ... })`
+
+The database query filters records using only the supplied basket ID. It does not include an ownership condition tied to the authenticated user.
+
+### 2. Basket Ownership Model
+
+**File:** `models/basket.js`
+
+The Basket model defines a `UserId` field that identifies the basket owner.
+
+### 3. Database Relationship
+
+**File:** `models/relations.js`
+
+The application defines a relationship between BasketModel and UserModel using `UserId` as the foreign key.
+
+### 4. Authorization Failure
+
+Although the route retrieves the authenticated user for challenge evaluation, the ownership comparison is performed inside `challengeUtils.solveIf()`.
+
+This condition evaluates whether the Juice Shop basket-access challenge should be marked as solved. It does not reject the request or enforce authorization.
+
+Consequently, the endpoint can return a basket belonging to another user when a valid basket ID is supplied.
+
+**Confirmed Root Cause:** Missing server-side object-level authorization in the basket retrieval endpoint.
 
 ## Security Impact
 
-An authenticated attacker may access other users' basket information by changing the basket identifier.
+An attacker with a valid authenticated account may be able to access shopping basket information belonging to other users by manipulating the basket ID.
 
-Depending on the information stored in baskets, this could expose:
+Depending on the information stored in the baskets, this could expose:
 
-- Shopping basket contents.
+- Other users' basket contents.
 - Product selections and quantities.
-- Other user-associated basket information.
+- Shopping activity and related information.
 
-This represents a breach of confidentiality and may expose customer activity.
+This represents a breach of data confidentiality and may expose information belonging to multiple users.
 
 ## Recommended Remediation
 
-- Enforce server-side ownership checks on every basket request.
-- Retrieve the authenticated user's identity from the validated server-side authentication context.
-- Verify basket ownership before returning basket information.
-- Reject unauthorized object access with HTTP `403 Forbidden` or an appropriate non-disclosing response.
-- Apply object-level authorization consistently across API endpoints.
-- Add automated authorization tests for cross-user access attempts.
-
-## Evidence Files
-
-1. `idor-basket-1.png` — Authenticated access to Basket ID 1.
-2. `idor-basket-2.png` — Authenticated access to Basket ID 2.
-3. `idor-unauthenticated-401.png` — Unauthenticated request rejected with HTTP 401.
+1. Enforce server-side ownership checks on every basket retrieval request.
+2. Include the authenticated user's ID in the database query.
+3. Reject requests when the requested basket does not belong to the authenticated user.
+4. Never rely on client-supplied object IDs as proof of authorization.
+5. Apply object-level authorization consistently across all API endpoints that access user-owned resources.
+6. Add automated authorization tests to verify that users cannot access other users' baskets.
 
 ## Testing Limitations
 
-- Testing was conducted against a local OWASP Juice Shop instance.
-- Access to two other basket IDs was demonstrated.
-- Unauthenticated access was rejected.
-- Write access to other users' baskets was not established.
-- The implementation-level root cause has not yet been independently confirmed.
+- Testing was performed against a local OWASP Juice Shop instance.
+- Unauthorized basket read access was demonstrated using valid basket IDs.
+- An unauthenticated request was confirmed to return HTTP 401 Unauthorized.
+- Read access to another user's basket was confirmed.
+- Write access to another user's basket was not established.
+- The root cause was confirmed through source-code inspection.
 - Severity remains provisional pending broader impact assessment.
+
+## Evidence Files
+
+1. `idor-basket-1.png` — Evidence of accessing a basket using a modified basket ID.
+2. `idor-basket-2.png` — Evidence showing basket information belonging to another user.
+3. `idor-unauthenticated-401.png` — Evidence showing that an unauthenticated request is rejected.
 
 ## Status
 
-Demonstrated in the local OWASP Juice Shop lab.
+**Confirmed in the local OWASP Juice Shop laboratory.**
+
+The vulnerability was demonstrated through HTTP request manipulation and the underlying authorization flaw was confirmed through source-code inspection.
