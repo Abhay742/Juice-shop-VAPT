@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.env
+
+# Temporary and backup files
+*.save
+*.save.*
+*.bak
+
+# Local secrets
+*.pem
+*.key
