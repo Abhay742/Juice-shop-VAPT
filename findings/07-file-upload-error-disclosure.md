@@ -12,6 +12,25 @@ The profile image upload endpoint exposes internal application details when an i
 
 When a harmless `.txt` file was submitted to the endpoint, the server returned HTTP 500 Internal Server Error and exposed a stack trace containing the internal source file path, source line number, and runtime execution details.
 
+## Root Cause Analysis
+
+Source-code analysis identified two contributing conditions:
+
+1. The profile image upload handler returns HTTP 500 when the uploaded file type cannot be identified.
+2. The application registers the `errorhandler()` middleware in its global error-handling section.
+
+The installed `errorhandler` middleware contains the following environment fallback:
+
+```javascript
+var env = process.env.NODE_ENV || 'development'
+```
+
+The container does not explicitly define `NODE_ENV`, so the middleware defaults to `development`.
+
+Its implementation generates HTML error responses containing stack-trace information.
+
+This explains the disclosure of internal source paths and runtime details observed during testing.
+
 ## Affected Endpoint
 
 `POST /profile/image/file`
